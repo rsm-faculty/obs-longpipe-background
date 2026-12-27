@@ -1,0 +1,72 @@
+// obs-longpipe-background: applies the Longpipe mask to the camera picture.
+// The mask is smaller than the picture, so it is enlarged with a colour-aware
+// (joint bilateral) filter: edges follow the real outline of hair and shoulders.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d mask;
+uniform float2 mask_texel;
+uniform float sharpness;
+uniform float brighten;
+
+sampler_state linearClamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float2 tap(float2 uv, float2 offset, float3 centre, float spatial)
+{
+	float2 p = uv + offset * mask_texel;
+	float m = mask.Sample(linearClamp, p).r;
+	float3 c = image.Sample(linearClamp, p).rgb;
+	float3 d = c - centre;
+	float w = spatial * exp(-dot(d, d) * 30.0);
+	return float2(m * w, w);
+}
+
+float4 PSMask(VertData v_in) : TARGET
+{
+	float4 c = image.Sample(linearClamp, v_in.uv);
+	float3 rgb = c.rgb;
+
+	float2 acc = tap(v_in.uv, float2(0.0, 0.0), rgb, 1.0);
+	acc += tap(v_in.uv, float2(-1.0, 0.0), rgb, 0.6);
+	acc += tap(v_in.uv, float2(1.0, 0.0), rgb, 0.6);
+	acc += tap(v_in.uv, float2(0.0, -1.0), rgb, 0.6);
+	acc += tap(v_in.uv, float2(0.0, 1.0), rgb, 0.6);
+	acc += tap(v_in.uv, float2(-1.0, -1.0), rgb, 0.35);
+	acc += tap(v_in.uv, float2(1.0, -1.0), rgb, 0.35);
+	acc += tap(v_in.uv, float2(-1.0, 1.0), rgb, 0.35);
+	acc += tap(v_in.uv, float2(1.0, 1.0), rgb, 0.35);
+
+	float a = acc.x / max(acc.y, 0.0001);
+	a = saturate((a - 0.5) * sharpness + 0.5);
+
+	// Lift darker tones (helps in a dim room) without blowing out highlights.
+	rgb = rgb * (1.0 + brighten) / (1.0 + brighten * rgb);
+
+	return float4(rgb, a * c.a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMask(v_in);
+	}
+}
