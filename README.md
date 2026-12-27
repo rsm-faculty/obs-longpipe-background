@@ -26,13 +26,14 @@ Needs OBS Studio 30 or later, 64-bit Windows 10 or 11.
 | --- | --- |
 | Quality | **Automatic** starts with the best model and steps down if the computer can't keep up. Or pick Best / Balanced / Fast. |
 | Use the graphics chip | Runs the model on the graphics chip through DirectML (any DirectX 12 GPU). Falls back to the processor. |
+| Keep the cutout in step | On by default. Each mask is laid over the exact camera picture it was made from, so the cutout never trails behind you. Costs a frame or two of delay. |
 | Steadiness | Higher values reduce flicker on still areas; moving areas always follow straight away. |
 | Edge sharpness | Higher values give crisper, less see-through edges. |
 | Brighten me | Lifts dark tones, for dim rooms. |
 | Status | Which model is running, where, and how long each frame takes. |
 
 For scripts and tools: the filter kind is `longpipe_background_filter`, with settings
-`quality` (0 auto, 1 best, 2 balanced, 3 fast), `use_gpu`, `smoothness` (0 to 100),
+`quality` (0 auto, 1 best, 2 balanced, 3 fast), `use_gpu`, `in_step`, `smoothness` (0 to 100),
 `sharpness` (0.5 to 4) and `brighten` (0 to 100). It can be added with obs-websocket's
 `CreateSourceFilter`.
 

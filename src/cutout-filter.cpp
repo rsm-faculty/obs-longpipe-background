@@ -23,10 +23,19 @@ the Free Software Foundation; either version 2 of the License, or
 #define S_SMOOTHNESS "smoothness"
 #define S_SHARPNESS "sharpness"
 #define S_BRIGHTEN "brighten"
+#define S_IN_STEP "in_step"
 
 #define T_(s) obs_module_text(s)
 
 namespace {
+
+constexpr int kPictures = 6;
+
+struct Picture {
+	gs_texrender_t *tr = nullptr;
+	uint64_t id = 0;
+	uint32_t w = 0, h = 0;
+};
 
 struct Filter {
 	obs_source_t *context = nullptr;
@@ -37,14 +46,19 @@ struct Filter {
 
 	gs_texrender_t *half = nullptr;  // camera picture at up to 2x model size
 	gs_texrender_t *small = nullptr; // camera picture at model size
-	gs_stagesurf_t *stage[2] = {nullptr, nullptr};
-	bool staged[2] = {false, false};
-	int stage_index = 0;
+	gs_stagesurf_t *stage = nullptr;
+
+	Picture pics[kPictures];
+	int next_pic = 0;
+	uint64_t frame_counter = 0;
+	gs_texture_t *shown = nullptr;
+	bool in_step = true;
 
 	gs_texture_t *mask_tex = nullptr;
 	uint32_t mask_w = 0, mask_h = 0;
 	std::vector<uint8_t> mask;
 	uint64_t mask_version = 0;
+	uint64_t mask_frame = 0;
 
 	bool frame_due = false; // OBS may draw a source several times a frame (preview, projectors)
 
@@ -65,13 +79,15 @@ void filter_update(void *data, obs_data_t *settings)
 	f->matting.set_smoothing((float)obs_data_get_int(settings, S_SMOOTHNESS) / 100.0f);
 	f->sharpness = (float)obs_data_get_double(settings, S_SHARPNESS);
 	f->brighten = (float)obs_data_get_int(settings, S_BRIGHTEN) / 100.0f;
+	f->in_step = obs_data_get_bool(settings, S_IN_STEP);
 }
 
 void filter_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_int(settings, S_QUALITY, (int)Matting::Quality::Auto);
 	obs_data_set_default_bool(settings, S_USE_GPU, true);
-	obs_data_set_default_int(settings, S_SMOOTHNESS, 50);
+	obs_data_set_default_int(settings, S_SMOOTHNESS, 25);
+	obs_data_set_default_bool(settings, S_IN_STEP, true);
 	obs_data_set_default_double(settings, S_SHARPNESS, 1.0);
 	obs_data_set_default_int(settings, S_BRIGHTEN, 0);
 }
@@ -90,6 +106,7 @@ obs_properties_t *filter_properties(void *data)
 #ifdef _WIN32
 	obs_properties_add_bool(props, S_USE_GPU, T_("UseGpu"));
 #endif
+	obs_properties_add_bool(props, S_IN_STEP, T_("InStep"));
 	obs_properties_add_int_slider(props, S_SMOOTHNESS, T_("Smoothness"), 0, 100, 5);
 	obs_properties_add_float_slider(props, S_SHARPNESS, T_("Sharpness"), 0.5, 4.0, 0.1);
 	obs_properties_add_int_slider(props, S_BRIGHTEN, T_("Brighten"), 0, 100, 5);
@@ -116,6 +133,8 @@ void *filter_create(obs_data_t *settings, obs_source_t *context)
 	obs_enter_graphics();
 	f->half = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
 	f->small = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+	for (auto &p : f->pics)
+		p.tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	if (path) {
 		char *errors = nullptr;
 		f->effect = gs_effect_create_from_file(path, &errors);
@@ -142,44 +161,23 @@ void filter_destroy(void *data)
 	obs_enter_graphics();
 	gs_texrender_destroy(f->half);
 	gs_texrender_destroy(f->small);
-	for (auto *s : f->stage)
-		gs_stagesurface_destroy(s);
+	gs_stagesurface_destroy(f->stage);
+	for (auto &p : f->pics)
+		gs_texrender_destroy(p.tr);
 	gs_texture_destroy(f->mask_tex);
 	gs_effect_destroy(f->effect);
 	obs_leave_graphics();
 	delete f;
 }
 
-// Scales the camera picture down to the model's size and queues it for read-back.
-// The read-back from the previous frame is handed to the model (no GPU stall).
-void feed_model(Filter *f, obs_source_t *target, uint32_t w, uint32_t h)
+// Draws the filter's input (the camera picture) into a texture render target.
+void render_target(Filter *f, gs_texrender_t *tr, obs_source_t *target, uint32_t w, uint32_t h)
 {
-	uint32_t mw, mh;
-	f->matting.input_size(mw, mh);
-	if (!mw || !mh)
+	gs_texrender_reset(tr);
+	if (!gs_texrender_begin(tr, w, h))
 		return;
-
-	// Hand over last frame's picture.
-	int prev = f->stage_index ^ 1;
-	if (f->staged[prev] && f->stage[prev] && gs_stagesurface_get_width(f->stage[prev]) == mw &&
-	    gs_stagesurface_get_height(f->stage[prev]) == mh) {
-		uint8_t *bits = nullptr;
-		uint32_t linesize = 0;
-		if (gs_stagesurface_map(f->stage[prev], &bits, &linesize)) {
-			f->matting.submit(bits, linesize, mw, mh);
-			gs_stagesurface_unmap(f->stage[prev]);
-		}
-	}
-	f->staged[prev] = false;
-
-	// Two-step downscale keeps fine detail (hair) from aliasing.
-	uint32_t hw = std::min(w, mw * 2), hh = std::min(h, mh * 2);
 	struct vec4 clear;
 	vec4_zero(&clear);
-
-	gs_texrender_reset(f->half);
-	if (!gs_texrender_begin(f->half, hw, hh))
-		return;
 	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
 	gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
 	gs_blend_state_push();
@@ -193,42 +191,74 @@ void feed_model(Filter *f, obs_source_t *target, uint32_t w, uint32_t h)
 	else
 		obs_source_video_render(target);
 	gs_blend_state_pop();
-	gs_texrender_end(f->half);
+	gs_texrender_end(tr);
+}
 
-	gs_texture_t *half_tex = gs_texrender_get_texture(f->half);
-	gs_texrender_reset(f->small);
-	if (!half_tex || !gs_texrender_begin(f->small, mw, mh))
+void draw_texture(gs_texture_t *tex, uint32_t sw, uint32_t sh)
+{
+	gs_effect_t *def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_effect_set_texture(gs_effect_get_param_by_name(def, "image"), tex);
+	while (gs_effect_loop(def, "Draw"))
+		gs_draw_sprite(tex, 0, sw, sh);
+}
+
+// Scales this frame's picture down to the model's size, reads it back and hands it
+// to the model straight away (the picture is tiny, so the read-back is quick).
+void feed_model(Filter *f, gs_texture_t *pic, uint32_t w, uint32_t h, uint64_t id)
+{
+	uint32_t mw, mh;
+	f->matting.input_size(mw, mh);
+	if (!mw || !mh)
 		return;
-	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-	gs_ortho(0.0f, (float)hw, 0.0f, (float)hh, -100.0f, 100.0f);
+
+	// Two-step downscale keeps fine detail (hair) from aliasing.
+	uint32_t hw = std::min(w, mw * 2), hh = std::min(h, mh * 2);
+	struct vec4 clear;
+	vec4_zero(&clear);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
-	gs_effect_t *def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	gs_effect_set_texture(gs_effect_get_param_by_name(def, "image"), half_tex);
-	while (gs_effect_loop(def, "Draw"))
-		gs_draw_sprite(half_tex, 0, hw, hh);
-	gs_blend_state_pop();
-	gs_texrender_end(f->small);
 
-	int cur = f->stage_index;
-	if (f->stage[cur] &&
-	    (gs_stagesurface_get_width(f->stage[cur]) != mw || gs_stagesurface_get_height(f->stage[cur]) != mh)) {
-		gs_stagesurface_destroy(f->stage[cur]);
-		f->stage[cur] = nullptr;
+	gs_texrender_reset(f->half);
+	if (gs_texrender_begin(f->half, hw, hh)) {
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
+		draw_texture(pic, w, h);
+		gs_texrender_end(f->half);
 	}
-	if (!f->stage[cur])
-		f->stage[cur] = gs_stagesurface_create(mw, mh, GS_BGRA);
-	if (f->stage[cur]) {
-		gs_stage_texture(f->stage[cur], gs_texrender_get_texture(f->small));
-		f->staged[cur] = true;
+	gs_texture_t *half_tex = gs_texrender_get_texture(f->half);
+	gs_texrender_reset(f->small);
+	bool ok = half_tex && gs_texrender_begin(f->small, mw, mh);
+	if (ok) {
+		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+		gs_ortho(0.0f, (float)hw, 0.0f, (float)hh, -100.0f, 100.0f);
+		draw_texture(half_tex, hw, hh);
+		gs_texrender_end(f->small);
 	}
-	f->stage_index = prev;
+	gs_blend_state_pop();
+	if (!ok)
+		return;
+
+	if (f->stage && (gs_stagesurface_get_width(f->stage) != mw || gs_stagesurface_get_height(f->stage) != mh)) {
+		gs_stagesurface_destroy(f->stage);
+		f->stage = nullptr;
+	}
+	if (!f->stage)
+		f->stage = gs_stagesurface_create(mw, mh, GS_BGRA);
+	if (!f->stage)
+		return;
+	gs_stage_texture(f->stage, gs_texrender_get_texture(f->small));
+	uint8_t *bits = nullptr;
+	uint32_t linesize = 0;
+	if (gs_stagesurface_map(f->stage, &bits, &linesize)) {
+		f->matting.submit(bits, linesize, mw, mh, id);
+		gs_stagesurface_unmap(f->stage);
+	}
 }
 
 void upload_mask(Filter *f)
 {
 	uint32_t w = 0, h = 0;
-	if (!f->matting.fetch_mask(f->mask, w, h, f->mask_version))
+	if (!f->matting.fetch_mask(f->mask, w, h, f->mask_version, f->mask_frame))
 		return;
 	if (!f->mask_tex || w != f->mask_w || h != f->mask_h) {
 		gs_texture_destroy(f->mask_tex);
@@ -258,27 +288,56 @@ void filter_render(void *data, gs_effect_t *)
 
 	if (f->frame_due) {
 		f->frame_due = false;
-		feed_model(f, target, w, h);
+		// Keep the last few camera pictures, so each mask can be laid over the very
+		// picture it was made from (the cutout then never trails behind you).
+		Picture &slot = f->pics[f->next_pic];
+		f->next_pic = (f->next_pic + 1) % kPictures;
+		render_target(f, slot.tr, target, w, h);
+		slot.id = ++f->frame_counter;
+		slot.w = w;
+		slot.h = h;
+		if (gs_texture_t *tex = gs_texrender_get_texture(slot.tr))
+			feed_model(f, tex, w, h, slot.id);
 		upload_mask(f);
+
+		// Choose the picture to show.
+		const Picture *show = &slot;
+		if (f->in_step && f->mask_tex) {
+			const Picture *oldest = nullptr;
+			for (const Picture &p : f->pics) {
+				if (!p.id || p.w != w || p.h != h)
+					continue;
+				if (p.id == f->mask_frame) {
+					show = &p;
+					oldest = nullptr;
+					break;
+				}
+				if (p.id > f->mask_frame && (!oldest || p.id < oldest->id))
+					oldest = &p;
+			}
+			if (oldest)
+				show = oldest;
+		}
+		f->shown = gs_texrender_get_texture(show->tr);
 	}
 
 	// Until the first mask arrives, show the camera unchanged.
-	if (!f->mask_tex) {
+	if (!f->mask_tex || !f->shown) {
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
 
-	if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
-		return;
 	struct vec2 texel;
 	vec2_set(&texel, 1.0f / (float)f->mask_w, 1.0f / (float)f->mask_h);
+	gs_effect_set_texture(gs_effect_get_param_by_name(f->effect, "image"), f->shown);
 	gs_effect_set_texture(f->p_mask, f->mask_tex);
 	gs_effect_set_vec2(f->p_texel, &texel);
 	gs_effect_set_float(f->p_sharpness, f->sharpness);
 	gs_effect_set_float(f->p_brighten, f->brighten);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
-	obs_source_process_filter_end(f->context, f->effect, 0, 0);
+	while (gs_effect_loop(f->effect, "Draw"))
+		gs_draw_sprite(f->shown, 0, w, h);
 	gs_blend_state_pop();
 }
 

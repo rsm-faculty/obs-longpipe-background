@@ -24,9 +24,9 @@ public:
 	// Size the render thread should scale frames to (0 until a model is loaded).
 	void input_size(uint32_t &w, uint32_t &h) const;
 	// Copies one BGRA frame. Ignored if its size isn't the current input size.
-	void submit(const uint8_t *bgra, uint32_t linesize, uint32_t w, uint32_t h);
+	void submit(const uint8_t *bgra, uint32_t linesize, uint32_t w, uint32_t h, uint64_t frame_id);
 	// Copies the newest mask (one byte per pixel) if it is newer than `version`.
-	bool fetch_mask(std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, uint64_t &version);
+	bool fetch_mask(std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, uint64_t &version, uint64_t &frame_id);
 
 	std::string status() const;
 
@@ -56,12 +56,15 @@ private:
 	// Frame hand-off (guarded by mutex_).
 	std::vector<uint8_t> pending_;
 	bool has_pending_ = false;
+	uint64_t pending_id_ = 0;
 	std::atomic<uint32_t> in_w_{0}, in_h_{0};
 
 	// Mask output (guarded by mutex_).
 	std::vector<uint8_t> mask_;
 	uint32_t mask_w_ = 0, mask_h_ = 0;
 	uint64_t mask_version_ = 0;
+	uint64_t mask_frame_ = 0;
+	uint64_t frame_id_ = 0; // worker: id of the frame being processed
 
 	std::string status_;
 

@@ -105,7 +105,7 @@ void Matting::input_size(uint32_t &w, uint32_t &h) const
 	h = in_h_.load();
 }
 
-void Matting::submit(const uint8_t *bgra, uint32_t linesize, uint32_t w, uint32_t h)
+void Matting::submit(const uint8_t *bgra, uint32_t linesize, uint32_t w, uint32_t h, uint64_t frame_id)
 {
 	if (w == 0 || w != in_w_.load() || h != in_h_.load())
 		return;
@@ -115,11 +115,12 @@ void Matting::submit(const uint8_t *bgra, uint32_t linesize, uint32_t w, uint32_
 		for (uint32_t y = 0; y < h; y++)
 			memcpy(pending_.data() + (size_t)y * w * 4, bgra + (size_t)y * linesize, (size_t)w * 4);
 		has_pending_ = true;
+		pending_id_ = frame_id;
 	}
 	cv_.notify_all();
 }
 
-bool Matting::fetch_mask(std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, uint64_t &version)
+bool Matting::fetch_mask(std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, uint64_t &version, uint64_t &frame_id)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	if (mask_version_ == version || mask_.empty())
@@ -128,6 +129,7 @@ bool Matting::fetch_mask(std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, ui
 	w = mask_w_;
 	h = mask_h_;
 	version = mask_version_;
+	frame_id = mask_frame_;
 	return true;
 }
 
@@ -271,7 +273,9 @@ void Matting::infer(const std::vector<uint8_t> &frame)
 			float motion = (std::fabs(r[i] - prev_rgb_[i]) + std::fabs(g[i] - prev_rgb_[n + i]) +
 					std::fabs(b[i] - prev_rgb_[2 * n + i])) *
 				       (1.0f / 3.0f);
-			float k = base + (1.0f - base) * std::min(1.0f, motion * 10.0f);
+			// A big jump in the mask itself also means movement (e.g. an arm moving over a similar colour).
+			float k =
+				base + (1.0f - base) * std::min(1.0f, motion * 30.0f + std::fabs(a - state_[i]) * 3.0f);
 			state_[i] += k * (a - state_[i]);
 		}
 		out_[i] = (uint8_t)std::lround(state_[i] * 255.0f);
@@ -284,6 +288,7 @@ void Matting::infer(const std::vector<uint8_t> &frame)
 		mask_w_ = w;
 		mask_h_ = h;
 		mask_version_++;
+		mask_frame_ = frame_id_;
 	}
 
 	// Skip the first frames (warm-up), then judge speed.
@@ -340,6 +345,7 @@ void Matting::run()
 				has_pending_ = false;
 			} else {
 				frame.swap(pending_);
+				frame_id_ = pending_id_;
 				has_pending_ = false;
 			}
 		}
