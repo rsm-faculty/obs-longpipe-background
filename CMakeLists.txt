@@ -23,7 +23,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 # ONNX Runtime is loaded at run time from the plugin's own folder (never linked),
 # so an older onnxruntime.dll that ships with Windows can't be picked up by mistake.
 target_include_directories(${CMAKE_PROJECT_NAME} SYSTEM PRIVATE "${ORT_INCLUDE_DIR}")
-target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ORT_API_MANUAL_INIT ORT_VERSION_STR="${ORT_VERSION}")
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX ORT_API_MANUAL_INIT ORT_VERSION_STR="${ORT_VERSION}")
 if(UNIX)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
 endif()
