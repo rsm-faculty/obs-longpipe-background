@@ -42,6 +42,13 @@ target_sources(
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
+if(WIN32)
+  # OBS 33+ loads plugins from ProgramData/obs-studio/plugins/<name>/<name>.dll and marks the
+  # older <name>/bin/64bit/<name>.dll layout as Legacy. Ship both: OBS 33+ picks the new one
+  # (and skips the duplicate), OBS 30 to 32 use bin/64bit. Runtime DLLs stay in bin/64bit.
+  install(FILES "$<TARGET_FILE:${CMAKE_PROJECT_NAME}>" DESTINATION "${CMAKE_PROJECT_NAME}")
+endif()
+
 # Ship ONNX Runtime (and DirectML on Windows) next to the plugin binary.
 if(WIN32)
   set(_rt_dest "${CMAKE_PROJECT_NAME}/bin/64bit")

@@ -44,7 +44,11 @@ std::wstring own_dir()
 
 const OrtApiBase *load_base(std::string &err)
 {
+	// The runtime DLLs live in bin\64bit; the plugin itself may be there (OBS 30-32)
+	// or one level up (OBS 33+ layout).
 	std::wstring dir = own_dir();
+	if (GetFileAttributesW((dir + L"onnxruntime.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
+		dir += L"bin\\64bit\\";
 	// Load DirectML first from our folder so ONNX Runtime binds to the copy we ship.
 	LoadLibraryExW((dir + L"DirectML.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 	HMODULE h = LoadLibraryExW((dir + L"onnxruntime.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
