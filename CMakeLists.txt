@@ -20,6 +20,13 @@ add_library(${CMAKE_PROJECT_NAME} MODULE)
 find_package(libobs REQUIRED)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs)
 
+# Update check (Windows): asks through OBS's window, downloads with WinHTTP.
+find_package(obs-frontend-api REQUIRED)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::obs-frontend-api)
+if(WIN32)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE winhttp shell32)
+endif()
+
 # ONNX Runtime is loaded at run time from the plugin's own folder (never linked),
 # so an older onnxruntime.dll that ships with Windows can't be picked up by mistake.
 target_include_directories(${CMAKE_PROJECT_NAME} SYSTEM PRIVATE "${ORT_INCLUDE_DIR}")
@@ -30,7 +37,7 @@ endif()
 
 target_sources(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE src/plugin-main.c src/cutout-filter.cpp src/matting.cpp src/ort-loader.cpp
+  PRIVATE src/plugin-main.c src/cutout-filter.cpp src/matting.cpp src/ort-loader.cpp src/updater.cpp
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

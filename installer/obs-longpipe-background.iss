@@ -32,6 +32,10 @@ CloseApplicationsFilter=obs64.exe
 [Files]
 Source: "{#SourceDir}\obs-longpipe-background\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Run]
+; Opens OBS again after an update started from inside OBS (the installer closed it).
+Filename: "{reg:HKLM\SOFTWARE\OBS Studio,|}\bin\64bit\obs64.exe"; WorkingDir: "{reg:HKLM\SOFTWARE\OBS Studio,|}\bin\64bit"; Description: "Open OBS"; Flags: nowait postinstall skipifdoesntexist runasoriginaluser
+
 [Code]
 function InitializeSetup(): Boolean;
 begin

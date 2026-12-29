@@ -20,6 +20,12 @@ The camera now has a see-through background, so anything placed below it in the 
 
 Needs OBS Studio 30 or later, 64-bit Windows 10 or 11.
 
+## Updates
+
+On Windows, the plugin checks GitHub for a newer release each time OBS opens. If there is one, it asks:
+**Update now** (downloads the installer, closes OBS, installs, opens OBS again), **Remind me next time**,
+or **Skip this version**. Nothing is sent except a normal request for the latest release.
+
 ## Settings
 
 | Setting | What it does |
